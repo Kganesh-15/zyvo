@@ -1,0 +1,10 @@
+.gradle/
+**/build/
+local.properties
+.idea/
+*.iml
+*.keystore
+google-services.json
+/backend/.env
+/backend/data/
+/backend/uploads/
