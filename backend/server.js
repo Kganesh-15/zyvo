@@ -571,8 +571,13 @@ function createZyvoServer(options = {}) {
     throw new Error("Set ZYVO_SESSION_SECRET to a random value of at least 32 bytes.");
   }
 
-  const configuredPath = (value, fallback) =>
-    path.isAbsolute(value) ? value : path.resolve(__dirname, value || fallback);
+  const configuredPath = (value, fallback) => {
+    const candidate = value || fallback;
+
+    return path.isAbsolute(candidate)
+      ? candidate
+      : path.resolve(__dirname, candidate);
+  };
   const databasePath = configuredPath(
     options.databasePath || process.env.ZYVO_DATABASE_PATH,
     path.join("data", "zyvo.sqlite"),
