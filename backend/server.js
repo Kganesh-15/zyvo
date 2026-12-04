@@ -668,6 +668,23 @@ function createZyvoServer(options = {}) {
         return;
       }
 
+      if (method === "POST" && requestUrl.pathname === "/api/admin/seed-courses") {
+        const configuredSecret = process.env.ZYVO_SEED_SECRET || "";
+        if (!configuredSecret) {
+          throw new HttpError(404, "ROUTE_NOT_FOUND", "This Zyvo API route does not exist.");
+        }
+        const suppliedSecret = String(req.headers["x-seed-secret"] || "");
+        const expected = crypto.createHash("sha256").update(configuredSecret).digest();
+        const supplied = crypto.createHash("sha256").update(suppliedSecret).digest();
+        if (!crypto.timingSafeEqual(expected, supplied)) {
+          throw new HttpError(403, "SEED_FORBIDDEN", "The seed secret is incorrect.");
+        }
+        const body = await readJson(req, 1024 * 1024);
+        const result = await seedCourseCatalog(db, body.courses);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === "POST" && requestUrl.pathname === "/api/auth/register") {
         const body = await readJson(req);
         const username = requireText(body.username, "username", 3, 30);
@@ -809,6 +826,7 @@ function createZyvoServer(options = {}) {
           SELECT p.*, u.username, u.display_name, u.avatar_url,
             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COALESCE(SUM(w.watch_count), 0) FROM watch_history w WHERE w.post_id = p.id) AS view_count,
             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me,
             (p.author_id = ?) AS owned_by_me,
             EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ? AND f.followed_id = p.author_id) AS followed_by_me,
@@ -828,6 +846,7 @@ function createZyvoServer(options = {}) {
           SELECT p.*, u.username, u.display_name, u.avatar_url,
             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COALESCE(SUM(w.watch_count), 0) FROM watch_history w WHERE w.post_id = p.id) AS view_count,
             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me,
             EXISTS(SELECT 1 FROM saved_posts s WHERE s.post_id = p.id AND s.user_id = ?) AS saved_by_me,
             (p.author_id = ?) AS owned_by_me,
@@ -858,6 +877,7 @@ function createZyvoServer(options = {}) {
           SELECT p.*, u.username, u.display_name, u.avatar_url,
             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COALESCE(SUM(w.watch_count), 0) FROM watch_history w WHERE w.post_id = p.id) AS view_count,
             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me,
             EXISTS(SELECT 1 FROM saved_posts s WHERE s.post_id = p.id AND s.user_id = ?) AS saved_by_me,
             (p.author_id = ?) AS owned_by_me,
@@ -947,6 +967,7 @@ function createZyvoServer(options = {}) {
           SELECT p.*, u.username, u.display_name, u.avatar_url,
             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COALESCE(SUM(w.watch_count), 0) FROM watch_history w WHERE w.post_id = p.id) AS view_count,
             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me,
             EXISTS(SELECT 1 FROM saved_posts s WHERE s.post_id = p.id AND s.user_id = ?) AS saved_by_me,
             (p.author_id = ?) AS owned_by_me,
@@ -1180,8 +1201,17 @@ function createZyvoServer(options = {}) {
           throw new HttpError(400, "INVALID_SORT", "sort must be latest or trending.");
         }
 
-        const filters = [];
+        const source = requestUrl.searchParams.get("source");
+        if (source && !["upload", "external"].includes(source)) {
+          throw new HttpError(400, "INVALID_SOURCE", "source must be upload or external.");
+        }
+
+        const filters = ["p.publication_status = 'published'", "p.visibility = 'public'"];
         const parameters = [auth.sub, auth.sub, auth.sub, auth.sub];
+        if (source) {
+          filters.push("p.source_type = ?");
+          parameters.push(source);
+        }
         if (contentType) {
           filters.push("p.content_type = ?");
           parameters.push(contentType);
@@ -1197,12 +1227,13 @@ function createZyvoServer(options = {}) {
         if (searchQuery) {
           filters.push(`(
             instr(lower(p.body), lower(?)) > 0 OR
+            instr(lower(COALESCE(p.title, '')), lower(?)) > 0 OR
             instr(lower(u.display_name), lower(?)) > 0 OR
             instr(lower(u.username), lower(?)) > 0 OR
             instr(lower(COALESCE(p.category, '')), lower(?)) > 0 OR
             instr(lower(COALESCE(p.subcategory, '')), lower(?)) > 0
           )`);
-          parameters.push(searchQuery, searchQuery, searchQuery, searchQuery, searchQuery);
+          parameters.push(searchQuery, searchQuery, searchQuery, searchQuery, searchQuery, searchQuery);
         }
         parameters.push(limit);
         const where = filters.length > 0 ? `WHERE ${filters.join(" AND ")}` : "";
@@ -1213,6 +1244,7 @@ function createZyvoServer(options = {}) {
           SELECT p.*, u.username, u.display_name, u.avatar_url,
             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COALESCE(SUM(w.watch_count), 0) FROM watch_history w WHERE w.post_id = p.id) AS view_count,
             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me,
             EXISTS(SELECT 1 FROM saved_posts s WHERE s.post_id = p.id AND s.user_id = ?) AS saved_by_me,
             (p.author_id = ?) AS owned_by_me,
@@ -1222,6 +1254,34 @@ function createZyvoServer(options = {}) {
           ORDER BY ${order} LIMIT ?
         `).all(...parameters);
         sendJson(res, 200, { items: rows.map(feedPost) });
+        return;
+      }
+
+      if (method === "POST" && requestUrl.pathname === "/api/videos/external") {
+        const body = await readJson(req);
+        const source = parseExternalVideoUrl(body.url);
+        const title = validateVideoTitle(body.title, true);
+        const text = typeof body.body === "string" ? body.body.trim() : "";
+        if (text.length > 5000) throw new HttpError(400, "INVALID_INPUT", "Description must be 5000 characters or fewer.");
+        const thumbnailUrl = validateThumbnailUrl(body.thumbnailUrl);
+        const category = validateCategory(body.category, true);
+        const subcategory = validateSubcategory(category, body.subcategory, true);
+        const tags = validateTags(body.tags);
+        const visibility = validateVisibility(body.visibility);
+        const id = crypto.randomUUID();
+        const createdAt = nowIso();
+        db.prepare(`
+          INSERT INTO posts (
+            id, author_id, content_type, source_type, title, body, media_url, thumbnail_url,
+            external_platform, external_video_id, external_url, tags_json, visibility,
+            category, subcategory, created_at
+          ) VALUES (?, ?, 'video', 'external', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          id, auth.sub, title, text, thumbnailUrl,
+          source.platform, source.videoId, source.canonicalUrl,
+          JSON.stringify(tags), visibility, category, subcategory, createdAt,
+        );
+        sendJson(res, 201, { post: getFeedPost(db, id, auth.sub) });
         return;
       }
 
@@ -1240,12 +1300,22 @@ function createZyvoServer(options = {}) {
           throw new HttpError(400, "MEDIA_REQUIRED", "A video or audio post must include uploaded media.");
         }
         if (!text && !mediaUrl) throw new HttpError(400, "EMPTY_POST", "Add text or upload media before posting.");
+        const isVideo = contentType === "video";
+        const title = isVideo ? validateVideoTitle(body.title, false) : "";
+        const thumbnailUrl = isVideo ? validateThumbnailUrl(body.thumbnailUrl) : null;
+        const tags = isVideo ? validateTags(body.tags) : [];
+        const visibility = isVideo ? validateVisibility(body.visibility) : "public";
         const id = crypto.randomUUID();
         const createdAt = nowIso();
         db.prepare(`
-          INSERT INTO posts (id, author_id, content_type, body, media_url, category, subcategory, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(id, auth.sub, contentType, text, mediaUrl, category, subcategory, createdAt);
+          INSERT INTO posts (
+            id, author_id, content_type, source_type, title, body, media_url, thumbnail_url,
+            tags_json, visibility, category, subcategory, created_at
+          ) VALUES (?, ?, ?, 'upload', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          id, auth.sub, contentType, title, text, mediaUrl, thumbnailUrl,
+          JSON.stringify(tags), visibility, category, subcategory, createdAt,
+        );
         sendJson(res, 201, { post: getFeedPost(db, id, auth.sub) });
         return;
       }
@@ -1272,13 +1342,18 @@ function createZyvoServer(options = {}) {
         const postId = route[2];
         ensurePost(db, postId);
         if (route.length === 3 && method === "DELETE") {
-          const post = db.prepare("SELECT author_id, media_url FROM posts WHERE id = ?").get(postId);
+          const post = db.prepare("SELECT author_id, media_url, thumbnail_url FROM posts WHERE id = ?").get(postId);
           if (post.author_id !== auth.sub) {
             throw new HttpError(403, "POST_NOT_OWNED", "You can only delete your own posts.");
           }
           db.prepare("DELETE FROM posts WHERE id = ? AND author_id = ?").run(postId, auth.sub);
           const cleanup = await cleanupUnreferencedMedia(db, uploadDirectory, post.media_url);
-          sendJson(res, 200, { deleted: true, ...cleanup });
+          const thumbnailCleanup = await cleanupUnreferencedMedia(db, uploadDirectory, post.thumbnail_url);
+          sendJson(res, 200, {
+            deleted: true,
+            ...cleanup,
+            thumbnailCleanupPending: thumbnailCleanup.mediaCleanupPending,
+          });
           return;
         }
         if (route.length === 4 && route[3] === "like" && method === "POST") {
@@ -2199,14 +2274,103 @@ function ensurePost(db, postId) {
   }
 }
 
+const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+const THUMBNAIL_URL_PATTERN = /^\/media\/[0-9a-f-]{36}\.(jpg|png|webp)$/;
+const VIDEO_VISIBILITIES = ["public", "unlisted", "private"];
+
+function parseExternalVideoUrl(value) {
+  if (typeof value !== "string" || value.trim().length === 0 || value.length > 2048) {
+    throw new HttpError(400, "INVALID_VIDEO_URL", "Paste a valid video link.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(value.trim());
+  } catch {
+    throw new HttpError(400, "INVALID_VIDEO_URL", "Paste a valid video link.");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new HttpError(400, "INVALID_VIDEO_URL", "Video links must start with https://.");
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./, "");
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (host !== "youtube.com" && host !== "youtu.be") {
+    throw new HttpError(400, "UNSUPPORTED_VIDEO_PLATFORM", "Only YouTube links are supported for external videos right now.");
+  }
+
+  let videoId = null;
+  if (host === "youtu.be") {
+    videoId = segments[0];
+  } else if (segments[0] === "watch") {
+    videoId = parsed.searchParams.get("v");
+  } else if (["shorts", "embed", "live"].includes(segments[0])) {
+    videoId = segments[1];
+  }
+  if (!videoId || !YOUTUBE_VIDEO_ID_PATTERN.test(videoId)) {
+    throw new HttpError(400, "INVALID_VIDEO_URL", "This YouTube link does not point to a video.");
+  }
+  return {
+    platform: "youtube",
+    videoId,
+    canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+  };
+}
+
+function validateThumbnailUrl(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || !THUMBNAIL_URL_PATTERN.test(value)) {
+    throw new HttpError(400, "INVALID_THUMBNAIL", "Upload a JPEG, PNG, or WebP thumbnail first.");
+  }
+  return value;
+}
+
+function validateVideoTitle(value, required) {
+  if ((value === undefined || value === null || value === "") && !required) return "";
+  return requireText(value, "title", 3, 120);
+}
+
+function validateTags(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 10) {
+    throw new HttpError(400, "INVALID_TAGS", "Add up to 10 tags.");
+  }
+  const tags = [...new Set(
+    value.map((tag) => {
+      if (typeof tag !== "string") throw new HttpError(400, "INVALID_TAGS", "Tags must be text.");
+      return tag.trim().toLowerCase().replace(/^#/, "");
+    }).filter(Boolean),
+  )];
+  if (tags.some((tag) => tag.length > 30 || !/^[\p{L}\p{N}_-]+$/u.test(tag))) {
+    throw new HttpError(400, "INVALID_TAGS", "Tags can use letters, numbers, _ or - (up to 30 characters).");
+  }
+  return tags;
+}
+
+function validateVisibility(value) {
+  const visibility = value || "public";
+  if (!VIDEO_VISIBILITIES.includes(visibility)) {
+    throw new HttpError(400, "INVALID_VISIBILITY", "visibility must be public, unlisted, or private.");
+  }
+  return visibility;
+}
+
 function feedPost(row) {
   return {
     id: row.id,
     contentType: row.content_type,
     body: row.body,
     mediaUrl: row.media_url,
+    title: row.title || "",
     category: row.category || null,
     subcategory: row.subcategory || null,
+    sourceType: row.source_type || "upload",
+    externalPlatform: row.external_platform || null,
+    externalVideoId: row.external_video_id || null,
+    externalUrl: row.external_url || null,
+    thumbnailUrl: row.thumbnail_url || null,
+    tags: JSON.parse(row.tags_json || "[]"),
+    visibility: row.visibility || "public",
+    viewCount: row.view_count || 0,
     createdAt: row.created_at,
     author: {
       id: row.author_id,
@@ -2228,6 +2392,7 @@ function getFeedPost(db, postId, userId) {
     SELECT p.*, u.username, u.display_name, u.avatar_url,
       (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
       (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+            (SELECT COALESCE(SUM(w.watch_count), 0) FROM watch_history w WHERE w.post_id = p.id) AS view_count,
       EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS liked_by_me,
       EXISTS(SELECT 1 FROM saved_posts s WHERE s.post_id = p.id AND s.user_id = ?) AS saved_by_me,
       (p.author_id = ?) AS owned_by_me,
@@ -2249,6 +2414,134 @@ function productView(row, userId) {
     ownedByMe: row.seller_id === userId,
     seller: { username: row.seller_username, displayName: row.seller_display_name },
   };
+}
+
+// Seeds courses from a catalogue (used by the secret-protected seed endpoint).
+// Courses are owned by a system account that nobody can log in to.
+async function seedCourseCatalog(db, courses) {
+  if (!Array.isArray(courses) || courses.length === 0 || courses.length > 10) {
+    throw new HttpError(400, "INVALID_CATALOG", "Send between 1 and 10 courses.");
+  }
+  const normalized = courses.map((course, ci) => {
+    if (!course || typeof course !== "object") {
+      throw new HttpError(400, "INVALID_CATALOG", `Course ${ci + 1} must be an object.`);
+    }
+    const title = requireText(course.title, "title", 2, 160);
+    const description = requireText(course.description, "description", 1, 5000);
+    const priceMinor = course.priceMinor === undefined ? 0 : course.priceMinor;
+    if (!Number.isSafeInteger(priceMinor) || priceMinor < 0 || priceMinor > 100000000 ||
+        (priceMinor > 0 && priceMinor < 1000)) {
+      throw new HttpError(400, "INVALID_COURSE_PRICE", `Course "${title}" price must be free or between Rs 10 and Rs 1,00,000.`);
+    }
+    const lessons = course.lessons === undefined ? [] : course.lessons;
+    if (!Array.isArray(lessons) || lessons.length > 30) {
+      throw new HttpError(400, "INVALID_CATALOG", `Course "${title}" needs a lessons list of at most 30 items.`);
+    }
+    return {
+      title,
+      description,
+      priceMinor,
+      lessons: lessons.map((lesson) => {
+        if (!lesson || typeof lesson !== "object") {
+          throw new HttpError(400, "INVALID_LESSON", `Lessons in "${title}" must be objects.`);
+        }
+        const lessonTitle = requireText(lesson.title, "title", 2, 160);
+        const content = requireText(lesson.content, "content", 1, 20000);
+        const example = typeof lesson.example === "string" ? lesson.example.trim() : "";
+        const exercise = typeof lesson.exercise === "string" ? lesson.exercise.trim() : "";
+        if (example.length > 10000 || exercise.length > 4000) {
+          throw new HttpError(400, "INVALID_LESSON", "Example or exercise text is too long.");
+        }
+        const quiz = lesson.quiz === undefined ? [] : lesson.quiz;
+        if (!Array.isArray(quiz) || quiz.length > 20) {
+          throw new HttpError(400, "INVALID_QUIZ", "A lesson can contain up to 20 quiz questions.");
+        }
+        return {
+          title: lessonTitle,
+          content,
+          example,
+          exercise,
+          quiz: quiz.map((item) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) {
+              throw new HttpError(400, "INVALID_QUIZ", "Each quiz question must be an object.");
+            }
+            const question = requireText(item.question, "question", 3, 600);
+            if (!Array.isArray(item.options) || item.options.length < 2 || item.options.length > 6) {
+              throw new HttpError(400, "INVALID_QUIZ", "Each quiz question needs between 2 and 6 options.");
+            }
+            const options = item.options.map((option) => requireText(option, "option", 1, 300));
+            if (!Number.isSafeInteger(item.correctOption) || item.correctOption < 0 || item.correctOption >= options.length) {
+              throw new HttpError(400, "INVALID_QUIZ", "Choose a valid correct quiz option.");
+            }
+            const explanation = typeof item.explanation === "string" ? item.explanation.trim() : "";
+            return { question, options, correctOption: item.correctOption, explanation };
+          }),
+        };
+      }),
+    };
+  });
+
+  let academy = db.prepare("SELECT id FROM users WHERE username = ?").get("zyvo_academy");
+  if (!academy) {
+    const salt = crypto.randomBytes(16);
+    const unusablePassword = crypto.randomBytes(32).toString("hex");
+    const hash = await hashPassword(unusablePassword, salt);
+    const academyId = crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO users (id, username, email, display_name, password_hash, password_salt, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(academyId, "zyvo_academy", "academy@zyvo.internal", "Zyvo Academy",
+      hash.toString("hex"), salt.toString("hex"), nowIso());
+    academy = { id: academyId };
+  }
+
+  const existingTitles = new Set(
+    db.prepare("SELECT title FROM courses WHERE creator_id = ?").all(academy.id).map((row) => row.title),
+  );
+  const created = [];
+  const skipped = [];
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const course of normalized) {
+      if (existingTitles.has(course.title)) {
+        skipped.push(course.title);
+        continue;
+      }
+      const courseId = crypto.randomUUID();
+      const createdAt = nowIso();
+      const productId = course.priceMinor > 0 ? crypto.randomUUID() : null;
+      if (productId) {
+        db.prepare(`
+          INSERT INTO products (id, seller_id, title, description, price_minor, currency, created_at)
+          VALUES (?, ?, ?, ?, ?, 'INR', ?)
+        `).run(productId, academy.id, course.title, course.description, course.priceMinor, createdAt);
+      }
+      db.prepare(`
+        INSERT INTO courses (id, creator_id, title, description, media_url, price_minor, product_id, created_at)
+        VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+      `).run(courseId, academy.id, course.title, course.description, course.priceMinor, productId, createdAt);
+      course.lessons.forEach((lesson, position) => {
+        const lessonId = crypto.randomUUID();
+        db.prepare(`
+          INSERT INTO course_lessons (id, course_id, title, content, example, exercise, position, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(lessonId, courseId, lesson.title, lesson.content, lesson.example, lesson.exercise, position, createdAt);
+        lesson.quiz.forEach((question, qPosition) => {
+          db.prepare(`
+            INSERT INTO course_quiz_questions (id, lesson_id, question, options_json, correct_option, explanation, position)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          `).run(crypto.randomUUID(), lessonId, question.question, JSON.stringify(question.options),
+            question.correctOption, question.explanation, qPosition);
+        });
+      });
+      created.push(course.title);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return { created, skipped };
 }
 
 function courseView(row) {
@@ -2323,8 +2616,9 @@ async function cleanupUnreferencedMedia(db, uploadDirectory, mediaUrl) {
     UNION ALL SELECT 1 FROM products WHERE image_url = ?
     UNION ALL SELECT 1 FROM users WHERE avatar_url = ?
     UNION ALL SELECT 1 FROM users WHERE cover_url = ?
+    UNION ALL SELECT 1 FROM posts WHERE thumbnail_url = ?
     LIMIT 1
-  `).get(mediaUrl, mediaUrl, mediaUrl, mediaUrl, mediaUrl, mediaUrl);
+  `).get(mediaUrl, mediaUrl, mediaUrl, mediaUrl, mediaUrl, mediaUrl, mediaUrl);
   if (referenced) return { mediaDeleted: false, mediaCleanupPending: false };
   try {
     await fs.promises.rm(path.join(uploadDirectory, mediaMatch[1]));

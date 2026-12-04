@@ -1,4 +1,3 @@
-
 const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
@@ -255,6 +254,23 @@ function openDatabase(databasePath) {
   if (!postColumns.has("category")) db.exec("ALTER TABLE posts ADD COLUMN category TEXT");
   if (!postColumns.has("subcategory")) db.exec("ALTER TABLE posts ADD COLUMN subcategory TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS posts_category_created ON posts(category, created_at DESC)");
+  if (!postColumns.has("title")) db.exec("ALTER TABLE posts ADD COLUMN title TEXT NOT NULL DEFAULT ''");
+  if (!postColumns.has("source_type")) {
+    db.exec("ALTER TABLE posts ADD COLUMN source_type TEXT NOT NULL DEFAULT 'upload' CHECK (source_type IN ('upload', 'external'))");
+  }
+  if (!postColumns.has("external_platform")) db.exec("ALTER TABLE posts ADD COLUMN external_platform TEXT");
+  if (!postColumns.has("external_video_id")) db.exec("ALTER TABLE posts ADD COLUMN external_video_id TEXT");
+  if (!postColumns.has("external_url")) db.exec("ALTER TABLE posts ADD COLUMN external_url TEXT");
+  if (!postColumns.has("thumbnail_url")) db.exec("ALTER TABLE posts ADD COLUMN thumbnail_url TEXT");
+  if (!postColumns.has("tags_json")) db.exec("ALTER TABLE posts ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+  if (!postColumns.has("visibility")) {
+    db.exec("ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'unlisted', 'private'))");
+  }
+  if (!postColumns.has("publication_status")) {
+    db.exec("ALTER TABLE posts ADD COLUMN publication_status TEXT NOT NULL DEFAULT 'published' CHECK (publication_status IN ('draft', 'published', 'removed'))");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS posts_source_created ON posts(source_type, created_at DESC)");
+  db.exec("CREATE INDEX IF NOT EXISTS posts_external_video ON posts(external_platform, external_video_id)");
 
   const userColumns = new Set(db.prepare("PRAGMA table_info(users)").all().map((column) => column.name));
   if (!userColumns.has("cover_url")) db.exec("ALTER TABLE users ADD COLUMN cover_url TEXT");
