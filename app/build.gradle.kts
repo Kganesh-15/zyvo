@@ -5,7 +5,7 @@ plugins {
 }
 
 val zyvoApiBaseUrl = providers.gradleProperty("zyvoApiBaseUrl")
-    .orElse("http://10.0.2.2:5000")
+    .orElse("https://zyvo-backend-88xo.onrender.com")
     .get()
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")

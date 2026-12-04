@@ -5,12 +5,17 @@ import android.net.Uri
 import android.media.MediaPlayer
 import android.widget.MediaController
 import android.widget.VideoView
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,7 +84,8 @@ internal fun ZyvoFeedScreen(
     category: String? = null,
     subcategory: String? = null,
     searchQuery: String? = null,
-    sort: String = "latest"
+    sort: String = "latest",
+    source: String? = null
 ) {
     var posts by remember { mutableStateOf(emptyList<ZyvoPost>()) }
     var loading by remember { mutableStateOf(true) }
@@ -98,7 +105,7 @@ internal fun ZyvoFeedScreen(
         val requestId = ++requestGeneration
         loading = true
         error = null
-        api.feed(token, contentType, category, subcategory, searchQuery, sort) { result ->
+        api.feed(token, contentType, category, subcategory, searchQuery, sort, source) { result ->
             if (requestId == requestGeneration) {
                 result.fold(
                     onSuccess = {
@@ -114,7 +121,7 @@ internal fun ZyvoFeedScreen(
         }
     }
 
-    LaunchedEffect(token, contentType, category, subcategory, searchQuery, sort, reloadKey) {
+    LaunchedEffect(token, contentType, category, subcategory, searchQuery, sort, source, reloadKey) {
         if (!searchQuery.isNullOrBlank()) delay(300)
         refresh()
     }
@@ -551,16 +558,31 @@ internal fun ZyvoPostCard(
                     )
                 }
             }
+            if (post.title.isNotBlank()) {
+                Text(post.title, color = ZyvoTextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+            if (post.sourceType == "external") {
+                Surface(color = ZyvoBlue.copy(alpha = 0.18f), shape = RoundedCornerShape(20.dp)) {
+                    Text(
+                        "External Video · YouTube",
+                        color = ZyvoBlue,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (post.contentType == "video") {
+                Text(
+                    "${post.viewCount} views · ${post.createdAt.take(10)}",
+                    color = ZyvoMuted,
+                    fontSize = 11.sp
+                )
+            }
             if (post.body.isNotBlank()) {
                 Text(post.body, color = ZyvoTextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
             }
-            if (post.contentType == "video" && post.mediaUrl != null) {
-                ZyvoVideo(post.mediaUrl, onVideoStarted)
-            } else if (post.contentType == "audio" && post.mediaUrl != null) {
-                ZyvoAudioPlayer(post.mediaUrl)
-            } else if (post.mediaUrl != null) {
-                ZyvoImagePreview(post.mediaUrl, "Photo attached to ${post.author.displayName}'s post")
-            }
+            ZyvoPostMedia(post, onVideoStarted)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onLike) {
                     Icon(
@@ -617,6 +639,121 @@ internal fun ZyvoPostCard(
             }
         )
     }
+}
+
+@Composable
+private fun ZyvoPostMedia(post: ZyvoPost, onVideoStarted: () -> Unit) {
+    val mediaUrl = post.mediaUrl
+    when {
+        post.contentType == "video" && post.sourceType == "external" && !post.externalVideoId.isNullOrBlank() ->
+            ExternalVideoBlock(post, onVideoStarted)
+        post.contentType == "video" && mediaUrl != null ->
+            UploadedVideoBlock(mediaUrl, post.thumbnailUrl, onVideoStarted)
+        post.contentType == "audio" && mediaUrl != null -> ZyvoAudioPlayer(mediaUrl)
+        mediaUrl != null -> ZyvoImagePreview(mediaUrl, "Photo attached to ${post.author.displayName}'s post")
+    }
+}
+
+@Composable
+private fun ExternalVideoBlock(post: ZyvoPost, onVideoStarted: () -> Unit) {
+    val context = LocalContext.current
+    val videoId = post.externalVideoId.orEmpty()
+    var playing by remember(post.id) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (playing) {
+            YouTubeEmbedPlayer(videoId = videoId, onStarted = onVideoStarted)
+        } else {
+            VideoThumbnail(
+                thumbnailUrl = post.thumbnailUrl ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                description = "Thumbnail for ${post.title.ifBlank { "this video" }}",
+                onPlay = { playing = true }
+            )
+        }
+        TextButton(onClick = { openUrl(context, post.externalUrl) }) {
+            Text("Open on YouTube", color = ZyvoBlue, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun UploadedVideoBlock(mediaUrl: String, thumbnailUrl: String?, onVideoStarted: () -> Unit) {
+    var playing by remember(mediaUrl) { mutableStateOf(false) }
+    if (thumbnailUrl == null || playing) {
+        ZyvoVideo(mediaUrl, onVideoStarted)
+    } else {
+        VideoThumbnail(thumbnailUrl = thumbnailUrl, description = "Video thumbnail", onPlay = { playing = true })
+    }
+}
+
+@Composable
+private fun VideoThumbnail(thumbnailUrl: String, description: String, onPlay: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onPlay),
+        contentAlignment = Alignment.Center
+    ) {
+        ZyvoImagePreview(thumbnailUrl, description)
+        Surface(color = Color.Black.copy(alpha = 0.55f), shape = CircleShape, modifier = Modifier.size(56.dp)) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(32.dp))
+            }
+        }
+    }
+}
+
+// Official YouTube iframe embed. Playback, branding and controls are provided by YouTube.
+@Composable
+private fun YouTubeEmbedPlayer(videoId: String, onStarted: () -> Unit) {
+    val startedCallback by rememberUpdatedState(onStarted)
+    LaunchedEffect(videoId) { startedCallback() }
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(14.dp)),
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val host = request?.url?.host.orEmpty().lowercase()
+                        if (isYouTubeHost(host)) return false
+                        openUrl(context, request?.url?.toString())
+                        return true
+                    }
+                }
+                loadDataWithBaseURL("https://www.youtube.com", youTubeEmbedHtml(videoId), "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { it.destroy() }
+    )
+}
+
+private fun youTubeEmbedHtml(videoId: String): String = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>html, body, iframe { margin:0; padding:0; width:100%; height:100%; border:0; background:#000; }</style>
+    </head>
+    <body>
+    <iframe src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+    </body>
+    </html>
+""".trimIndent()
+
+private fun isYouTubeHost(host: String): Boolean =
+    host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" ||
+        host == "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com")
+
+private fun openUrl(context: android.content.Context, url: String?) {
+    if (url.isNullOrBlank()) return
+    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 }
 
 private fun sharePost(context: android.content.Context, post: ZyvoPost) {

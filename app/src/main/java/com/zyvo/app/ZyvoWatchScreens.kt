@@ -46,6 +46,8 @@ internal fun ZyvoWatchScreen(
     currentPage: ZyvoPage,
     navigate: (ZyvoPage) -> Unit
 ) {
+    var sourceFilter by remember { mutableStateOf<String?>(null) }
+    var sortFilter by remember { mutableStateOf("latest") }
     Column(Modifier.fillMaxSize().background(ZyvoBackground)) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -67,11 +69,30 @@ internal fun ZyvoWatchScreen(
                 ) { Text(label, fontSize = 12.sp) }
             }
         }
+        if (currentPage == ZyvoPage.Videos) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf<Pair<String?, String>>(null to "All", "upload" to "Zyvo", "external" to "External").forEach { (value, label) ->
+                    WatchFilterChip(label, sourceFilter == value) { sourceFilter = value }
+                }
+                Spacer(Modifier.width(8.dp))
+                listOf("latest" to "Latest", "trending" to "Trending").forEach { (value, label) ->
+                    WatchFilterChip(label, sortFilter == value) { sortFilter = value }
+                }
+            }
+        }
         when (currentPage) {
             ZyvoPage.WatchHistory -> ZyvoWatchHistoryScreen(api, token)
             ZyvoPage.Playlists -> ZyvoPlaylistsScreen(api, token)
             ZyvoPage.CreatorAnalytics -> ZyvoCreatorAnalyticsScreen(api, token)
-            else -> ZyvoFeedScreen(api, token, "video", false, modifier = Modifier.weight(1f))
+            else -> ZyvoFeedScreen(
+                api, token, "video", false,
+                modifier = Modifier.weight(1f),
+                sort = sortFilter,
+                source = sourceFilter
+            )
         }
     }
 }
@@ -714,4 +735,16 @@ internal fun ZyvoSubscriptionsScreen(api: ZyvoApiClient, token: String) {
             }
         }
     }
+}
+
+@Composable
+private fun WatchFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) ZyvoPurple else ZyvoPanel,
+            contentColor = if (selected) Color.White else ZyvoTextPrimary
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+    ) { Text(label, fontSize = 12.sp) }
 }

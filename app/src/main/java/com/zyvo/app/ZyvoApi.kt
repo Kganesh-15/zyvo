@@ -49,7 +49,16 @@ internal data class ZyvoPost(
     val likedByMe: Boolean,
     val savedByMe: Boolean,
     val ownedByMe: Boolean,
-    val followingCreator: Boolean
+    val followingCreator: Boolean,
+    val title: String = "",
+    val sourceType: String = "upload",
+    val externalPlatform: String? = null,
+    val externalVideoId: String? = null,
+    val externalUrl: String? = null,
+    val thumbnailUrl: String? = null,
+    val tags: List<String> = emptyList(),
+    val visibility: String = "public",
+    val viewCount: Int = 0
 )
 internal data class ZyvoPlaylist(val id: String, val title: String, val itemCount: Int)
 internal data class ZyvoCreatorAnalytics(
@@ -312,6 +321,7 @@ internal class ZyvoApiClient(
         subcategory: String? = null,
         query: String? = null,
         sort: String = "latest",
+        source: String? = null,
         callback: (Result<List<ZyvoPost>>) -> Unit
     ) {
         val parameters = buildList {
@@ -320,6 +330,7 @@ internal class ZyvoApiClient(
             subcategory?.let { add("subcategory=${encodeQueryValue(it)}") }
             query?.takeIf { it.isNotBlank() }?.let { add("q=${encodeQueryValue(it)}") }
             if (sort != "latest") add("sort=${encodeQueryValue(sort)}")
+            source?.let { add("source=${encodeQueryValue(it)}") }
         }
         val suffix = if (parameters.isEmpty()) "" else "?${parameters.joinToString("&")}"
         request("GET", "/api/feed$suffix", token, null, { parseItems(it, ::parsePost) }, callback)
@@ -443,13 +454,45 @@ internal class ZyvoApiClient(
         mediaUrl: String?,
         category: String? = null,
         subcategory: String? = null,
+        title: String? = null,
+        thumbnailUrl: String? = null,
+        tags: List<String> = emptyList(),
+        visibility: String = "public",
         callback: (Result<ZyvoPost>) -> Unit
     ) {
         val body = JSONObject().put("body", text).put("contentType", type)
         if (mediaUrl != null) body.put("mediaUrl", mediaUrl)
         if (category != null) body.put("category", category)
         if (subcategory != null) body.put("subcategory", subcategory)
+        if (!title.isNullOrBlank()) body.put("title", title)
+        if (thumbnailUrl != null) body.put("thumbnailUrl", thumbnailUrl)
+        if (tags.isNotEmpty()) body.put("tags", JSONArray(tags))
+        body.put("visibility", visibility)
         request("POST", "/api/posts", token, body, { parsePost(it.getJSONObject("post")) }, callback)
+    }
+
+    fun createExternalVideo(
+        token: String,
+        url: String,
+        title: String,
+        description: String,
+        thumbnailUrl: String?,
+        category: String?,
+        subcategory: String?,
+        tags: List<String>,
+        visibility: String,
+        callback: (Result<ZyvoPost>) -> Unit
+    ) {
+        val body = JSONObject()
+            .put("url", url)
+            .put("title", title)
+            .put("body", description)
+            .put("tags", JSONArray(tags))
+            .put("visibility", visibility)
+        if (thumbnailUrl != null) body.put("thumbnailUrl", thumbnailUrl)
+        if (category != null) body.put("category", category)
+        if (subcategory != null) body.put("subcategory", subcategory)
+        request("POST", "/api/videos/external", token, body, { parsePost(it.getJSONObject("post")) }, callback)
     }
 
     fun uploadMedia(
@@ -937,7 +980,16 @@ internal class ZyvoApiClient(
             likedByMe = json.optBoolean("likedByMe"),
             savedByMe = json.optBoolean("savedByMe"),
             ownedByMe = json.optBoolean("ownedByMe"),
-            followingCreator = json.optBoolean("followingCreator")
+            followingCreator = json.optBoolean("followingCreator"),
+            title = json.optString("title"),
+            sourceType = json.optString("sourceType", "upload"),
+            externalPlatform = json.optString("externalPlatform").takeIf { it.isNotBlank() && it != "null" },
+            externalVideoId = json.optString("externalVideoId").takeIf { it.isNotBlank() && it != "null" },
+            externalUrl = json.optString("externalUrl").takeIf { it.isNotBlank() && it != "null" },
+            thumbnailUrl = json.optString("thumbnailUrl").takeIf { it.isNotBlank() && it != "null" },
+            tags = json.optJSONArray("tags")?.let { array -> List(array.length()) { array.optString(it) } } ?: emptyList(),
+            visibility = json.optString("visibility", "public"),
+            viewCount = json.optInt("viewCount")
         )
 
     private fun encodeQueryValue(value: String): String = URLEncoder.encode(value, "UTF-8")
